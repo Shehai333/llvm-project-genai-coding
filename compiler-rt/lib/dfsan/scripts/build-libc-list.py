@@ -41,63 +41,83 @@ import sys
 from optparse import OptionParser
 
 
+def parse_defined_functions(readelf_lines):
+    """Extract non-local, defined function symbols from readelf output."""
+    functions = []
+    for line in readelf_lines:
+        fields = line.split()
+        if len(fields) < 8 or not fields[0].endswith(":"):
+            continue
+
+        symbol_type = fields[3]
+        bind = fields[4]
+        section = fields[6]
+        if symbol_type not in {"FUNC", "IFUNC"}:
+            continue
+        if bind == "LOCAL" or section == "UND":
+            continue
+
+        function_name = fields[7].split("@")[0]
+        functions.append(function_name)
+    return functions
+
+
 def defined_function_list(lib):
     """Get non-local function symbols from lib."""
-    functions = []
     readelf_proc = subprocess.Popen(
         ["readelf", "-s", "-W", lib], stdout=subprocess.PIPE
     )
     readelf = readelf_proc.communicate()[0].decode().split("\n")
     if readelf_proc.returncode != 0:
         raise subprocess.CalledProcessError(readelf_proc.returncode, "readelf")
-    for line in readelf:
-        if (
-            (line[31:35] == "FUNC" or line[31:36] == "IFUNC")
-            and line[39:44] != "LOCAL"
-            and line[55:58] != "UND"
-        ):
-            function_name = line[59:].split("@")[0]
-            functions.append(function_name)
-    return functions
+    return parse_defined_functions(readelf)
 
 
-p = OptionParser()
+def create_option_parser():
+    parser = OptionParser()
+    parser.add_option(
+        "--lib-file",
+        action="append",
+        metavar="PATH",
+        help="Specific library files to add.",
+        default=[],
+    )
+    parser.add_option(
+        "--error-missing-lib",
+        action="store_true",
+        help="Make this script exit with an error code if any library is missing.",
+        dest="error_missing_lib",
+        default=False,
+    )
+    return parser
 
-p.add_option(
-    "--lib-file",
-    action="append",
-    metavar="PATH",
-    help="Specific library files to add.",
-    default=[],
-)
 
-p.add_option(
-    "--error-missing-lib",
-    action="store_true",
-    help="Make this script exit with an error code if any library is missing.",
-    dest="error_missing_lib",
-    default=False,
-)
+def main(argv):
+    parser = create_option_parser()
+    (options, _args) = parser.parse_args(argv)
 
-(options, args) = p.parse_args()
+    libs = options.lib_file
+    if not libs:
+        print("No libraries provided.", file=sys.stderr)
+        return 1
 
-libs = options.lib_file
-if not libs:
-    print("No libraries provided.", file=sys.stderr)
-    exit(1)
+    missing_lib = False
+    functions = []
+    for lib_path in libs:
+        if os.path.exists(lib_path):
+            functions += defined_function_list(lib_path)
+        else:
+            missing_lib = True
+            print("warning: library %s not found" % lib_path, file=sys.stderr)
 
-missing_lib = False
-functions = []
-for l in libs:
-    if os.path.exists(l):
-        functions += defined_function_list(l)
-    else:
-        missing_lib = True
-        print("warning: library %s not found" % l, file=sys.stderr)
+    if options.error_missing_lib and missing_lib:
+        print("Exiting with failure code due to missing library.", file=sys.stderr)
+        return 1
 
-if options.error_missing_lib and missing_lib:
-    print("Exiting with failure code due to missing library.", file=sys.stderr)
-    exit(1)
+    for function_name in sorted(set(functions)):
+        print("fun:%s=uninstrumented" % function_name)
+    return 0
 
-for f in sorted(set(functions)):
-    print("fun:%s=uninstrumented" % f)
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
